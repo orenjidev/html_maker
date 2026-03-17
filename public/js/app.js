@@ -1,151 +1,163 @@
-// ═══════════════════════════════════════
-//  STATE
-// ═══════════════════════════════════════
+// ═══════════════════════════════════════════════════
+//  MAILFORGE — 100% CLIENT-SIDE (Vercel Free Tier)
+//  Images: base64 encoded in browser
+//  Attachments: in-memory blobs
+//  Persistence: localStorage
+//  No filesystem, no server uploads
+// ═══════════════════════════════════════════════════
+
 let blocks = [];
 let selectedBlockId = null;
 let undoStack = [];
-let attachments = [];
+let attachments = []; // { name, size, type, dataUrl }
 let dragSrcIndex = null;
-let autoSaveTimer = null;
+
+const SAVE_KEY = 'mailforge_v1';
+
+// All Outlook-safe fonts for per-block font picker
+const OUTLOOK_FONTS = {
+  '':'(Use email default)',
+  'Calibri, sans-serif':'Calibri',
+  'Arial, Helvetica, sans-serif':'Arial',
+  "'Arial Black', Arial, sans-serif":'Arial Black',
+  "'Book Antiqua', Palatino, serif":'Book Antiqua',
+  'Cambria, Georgia, serif':'Cambria',
+  "'Candara', Calibri, sans-serif":'Candara',
+  "'Century Gothic', sans-serif":'Century Gothic',
+  "'Comic Sans MS', cursive":'Comic Sans MS',
+  "Consolas, 'Courier New', monospace":'Consolas',
+  'Constantia, Georgia, serif':'Constantia',
+  'Corbel, Calibri, sans-serif':'Corbel',
+  "'Courier New', Courier, monospace":'Courier New',
+  "'Franklin Gothic Medium', Arial, sans-serif":'Franklin Gothic',
+  'Garamond, Georgia, serif':'Garamond',
+  'Georgia, serif':'Georgia',
+  'Impact, Arial, sans-serif':'Impact',
+  "'Lucida Console', Monaco, monospace":'Lucida Console',
+  "'Lucida Sans Unicode', 'Lucida Grande', sans-serif":'Lucida Sans',
+  "'Palatino Linotype', Palatino, serif":'Palatino Linotype',
+  'Segoe UI, Tahoma, sans-serif':'Segoe UI',
+  'Tahoma, Geneva, sans-serif':'Tahoma',
+  "'Times New Roman', Times, serif":'Times New Roman',
+  "'Trebuchet MS', sans-serif":'Trebuchet MS',
+  'Verdana, Geneva, sans-serif':'Verdana',
+};
 
 const defaults = {
-  heading:  { tag:'h1', text:'Your Heading Here', color:'#1a1a2e', align:'center', fontSize:28, padding:'20px 30px' },
-  text:     { text:'Write your email content here. You can customize the styling in the properties panel.', color:'#444444', align:'left', fontSize:15, lineHeight:1.6, padding:'10px 30px' },
+  heading:  { tag:'h1', text:'Your Heading Here', color:'#1a1a2e', align:'center', fontSize:28, padding:'20px 30px', fontFamily:'' },
+  text:     { text:'Write your email content here. Customize styling in the properties panel.', color:'#444444', align:'left', fontSize:15, lineHeight:1.6, padding:'10px 30px', fontFamily:'' },
   image:    { src:'', alt:'Image', width:'100%', align:'center', padding:'10px 30px', linkUrl:'' },
-  button:   { text:'Click Here', url:'#', bgColor:'#6c7bf7', textColor:'#ffffff', borderRadius:6, fontSize:16, padding:'10px 30px', align:'center' },
+  button:   { text:'Click Here', url:'#', bgColor:'#6e7eff', textColor:'#ffffff', borderRadius:6, fontSize:16, padding:'10px 30px', align:'center', fontFamily:'' },
   divider:  { color:'#e0e0e0', thickness:1, style:'solid', padding:'10px 30px' },
   spacer:   { height:30 },
-  columns:  { leftText:'Left column content', rightText:'Right column content', color:'#444444', padding:'10px 30px', gap:20 },
+  columns:  { leftText:'Left column content', rightText:'Right column content', color:'#444444', padding:'10px 30px', gap:20, fontFamily:'' },
   social:   { padding:'20px 30px', align:'center', platforms:'facebook,twitter,linkedin' },
   html:     { code:'<p style="text-align:center;color:#888;">Custom HTML here</p>', padding:'10px 30px' }
 };
 
-// ═══════════════════════════════════════
-//  UTILS
-// ═══════════════════════════════════════
-function uid() { return 'b' + Math.random().toString(36).substr(2, 9); }
-function escHtml(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
-function escAttr(s) { return String(s).replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
+// ── Helpers ──
+const uid = () => 'b' + Math.random().toString(36).substr(2, 9);
+const escH = s => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const escA = s => String(s).replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+const $ = id => document.getElementById(id);
 
 function showToast(msg) {
-  const t = document.getElementById('toast');
-  t.textContent = msg;
-  t.classList.add('show');
+  const t = $('toast'); t.textContent = msg; t.classList.add('show');
   setTimeout(() => t.classList.remove('show'), 2200);
 }
 
-function syncColor(fromId, toId) {
-  document.getElementById(toId).value = document.getElementById(fromId).value;
-}
-
-// ═══════════════════════════════════════
-//  BLOCK MANAGEMENT
-// ═══════════════════════════════════════
+// ── Undo ──
 function saveUndo() {
   undoStack.push(JSON.stringify(blocks));
   if (undoStack.length > 40) undoStack.shift();
 }
 
-function undoAction() {
+// ── Block operations (all on window for onclick) ──
+window.undoAction = () => {
   if (!undoStack.length) return;
   blocks = JSON.parse(undoStack.pop());
   selectedBlockId = null;
-  renderCanvas();
-  renderProps();
-}
+  renderCanvas(); renderProps();
+};
 
-function addBlock(type, index) {
+window.addBlock = (type, index) => {
   saveUndo();
-  const id = uid();
-  const data = JSON.parse(JSON.stringify(defaults[type]));
-  const block = { id, type, data };
-  if (typeof index === 'number') blocks.splice(index, 0, block);
-  else blocks.push(block);
-  selectedBlockId = id;
-  renderCanvas();
-  renderProps();
-  triggerAutoSave();
-}
+  const b = { id: uid(), type, data: JSON.parse(JSON.stringify(defaults[type])) };
+  typeof index === 'number' ? blocks.splice(index, 0, b) : blocks.push(b);
+  selectedBlockId = b.id;
+  renderCanvas(); renderProps(); autoSave();
+};
 
-function removeBlock(id) {
+window.removeBlock = id => {
   saveUndo();
   blocks = blocks.filter(b => b.id !== id);
   if (selectedBlockId === id) selectedBlockId = null;
-  renderCanvas();
-  renderProps();
-  triggerAutoSave();
-}
+  renderCanvas(); renderProps(); autoSave();
+};
 
-function moveBlock(id, dir) {
+window.moveBlock = (id, dir) => {
   const i = blocks.findIndex(b => b.id === id);
-  const ni = i + dir;
-  if (ni < 0 || ni >= blocks.length) return;
+  const n = i + dir;
+  if (n < 0 || n >= blocks.length) return;
   saveUndo();
-  [blocks[i], blocks[ni]] = [blocks[ni], blocks[i]];
-  renderCanvas();
-  triggerAutoSave();
-}
+  [blocks[i], blocks[n]] = [blocks[n], blocks[i]];
+  renderCanvas(); autoSave();
+};
 
-function duplicateBlock(id) {
+window.duplicateBlock = id => {
   const i = blocks.findIndex(b => b.id === id);
   if (i === -1) return;
   saveUndo();
-  const clone = JSON.parse(JSON.stringify(blocks[i]));
-  clone.id = uid();
-  blocks.splice(i + 1, 0, clone);
-  selectedBlockId = clone.id;
-  renderCanvas();
-  renderProps();
-  triggerAutoSave();
-}
+  const c = JSON.parse(JSON.stringify(blocks[i]));
+  c.id = uid();
+  blocks.splice(i + 1, 0, c);
+  selectedBlockId = c.id;
+  renderCanvas(); renderProps(); autoSave();
+};
 
-function selectBlock(id) {
+window.selectBlock = id => {
   selectedBlockId = id;
-  renderCanvas();
-  renderProps();
-}
+  renderCanvas(); renderProps();
+};
 
-function clearCanvas() {
+window.clearCanvas = () => {
   if (!blocks.length) return;
+  if (!confirm('Clear all blocks?')) return;
   saveUndo();
-  blocks = [];
-  selectedBlockId = null;
-  renderCanvas();
-  renderProps();
-  showToast('Canvas cleared');
-  triggerAutoSave();
-}
+  blocks = []; selectedBlockId = null;
+  renderCanvas(); renderProps(); showToast('Canvas cleared'); autoSave();
+};
 
 // ═══════════════════════════════════════
 //  BLOCK → EMAIL HTML
 // ═══════════════════════════════════════
-function blockToEmailHTML(b) {
+function ff(d) { return d.fontFamily ? d.fontFamily : 'inherit'; } // font-family helper
+
+function blockHTML(b) {
   const d = b.data;
   switch (b.type) {
     case 'heading':
-      return `<${d.tag} style="margin:0;padding:${d.padding};color:${d.color};text-align:${d.align};font-size:${d.fontSize}px;font-family:inherit;">${escHtml(d.text)}</${d.tag}>`;
+      return `<${d.tag} style="margin:0;padding:${d.padding};color:${d.color};text-align:${d.align};font-size:${d.fontSize}px;font-family:${ff(d)};">${escH(d.text)}</${d.tag}>`;
     case 'text':
-      return `<div style="padding:${d.padding};color:${d.color};text-align:${d.align};font-size:${d.fontSize}px;line-height:${d.lineHeight};font-family:inherit;">${d.text.replace(/\n/g,'<br>')}</div>`;
+      return `<div style="padding:${d.padding};color:${d.color};text-align:${d.align};font-size:${d.fontSize}px;line-height:${d.lineHeight};font-family:${ff(d)};">${d.text.replace(/\n/g, '<br>')}</div>`;
     case 'image': {
       const img = d.src
-        ? `<img src="${escAttr(d.src)}" alt="${escAttr(d.alt)}" style="max-width:${d.width};height:auto;display:block;margin:0 auto;border:0;">`
+        ? `<img src="${escA(d.src)}" alt="${escA(d.alt)}" style="max-width:${d.width};height:auto;display:block;margin:0 auto;border:0;">`
         : `<div class="img-upload-zone">🖼 Click to upload or paste image URL</div>`;
-      const wrapped = d.linkUrl ? `<a href="${escAttr(d.linkUrl)}" target="_blank">${img}</a>` : img;
-      return `<div style="padding:${d.padding};text-align:${d.align};">${wrapped}</div>`;
+      return `<div style="padding:${d.padding};text-align:${d.align};">${d.linkUrl ? `<a href="${escA(d.linkUrl)}" target="_blank">${img}</a>` : img}</div>`;
     }
     case 'button':
-      return `<div style="padding:${d.padding};text-align:${d.align};"><a href="${escAttr(d.url)}" target="_blank" style="display:inline-block;padding:12px 32px;background:${d.bgColor};color:${d.textColor};text-decoration:none;border-radius:${d.borderRadius}px;font-size:${d.fontSize}px;font-weight:600;font-family:inherit;">${escHtml(d.text)}</a></div>`;
+      return `<div style="padding:${d.padding};text-align:${d.align};"><a href="${escA(d.url)}" target="_blank" style="display:inline-block;padding:12px 32px;background:${d.bgColor};color:${d.textColor};text-decoration:none;border-radius:${d.borderRadius}px;font-size:${d.fontSize}px;font-weight:600;font-family:${ff(d)};">${escH(d.text)}</a></div>`;
     case 'divider':
       return `<div style="padding:${d.padding};"><hr style="border:none;border-top:${d.thickness}px ${d.style} ${d.color};margin:0;"></div>`;
     case 'spacer':
       return `<div style="height:${d.height}px;"></div>`;
     case 'columns':
-      return `<div style="padding:${d.padding};"><table width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td style="width:50%;vertical-align:top;padding-right:${d.gap/2}px;color:${d.color};font-size:14px;font-family:inherit;">${d.leftText.replace(/\n/g,'<br>')}</td><td style="width:50%;vertical-align:top;padding-left:${d.gap/2}px;color:${d.color};font-size:14px;font-family:inherit;">${d.rightText.replace(/\n/g,'<br>')}</td></tr></table></div>`;
+      return `<div style="padding:${d.padding};"><table width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td style="width:50%;vertical-align:top;padding-right:${d.gap / 2}px;color:${d.color};font-size:14px;font-family:${ff(d)};">${d.leftText.replace(/\n/g, '<br>')}</td><td style="width:50%;vertical-align:top;padding-left:${d.gap / 2}px;color:${d.color};font-size:14px;font-family:${ff(d)};">${d.rightText.replace(/\n/g, '<br>')}</td></tr></table></div>`;
     case 'social': {
-      const plats = d.platforms.split(',').map(p=>p.trim()).filter(Boolean);
-      const icons = {facebook:'🔵 Facebook',twitter:'🐦 Twitter',linkedin:'🔗 LinkedIn',instagram:'📷 Instagram',youtube:'▶ YouTube'};
-      const links = plats.map(p=>`<a href="#" style="display:inline-block;margin:0 8px;color:#6c7bf7;text-decoration:none;font-size:13px;">${icons[p]||p}</a>`).join('');
-      return `<div style="padding:${d.padding};text-align:${d.align};">${links}</div>`;
+      const ps = d.platforms.split(',').map(p => p.trim()).filter(Boolean);
+      const ic = { facebook: '🔵 Facebook', twitter: '🐦 Twitter', linkedin: '🔗 LinkedIn', instagram: '📷 Instagram', youtube: '▶ YouTube' };
+      return `<div style="padding:${d.padding};text-align:${d.align};">${ps.map(p => `<a href="#" style="display:inline-block;margin:0 8px;color:#6e7eff;text-decoration:none;font-size:13px;">${ic[p] || p}</a>`).join('')}</div>`;
     }
     case 'html':
       return `<div style="padding:${d.padding};">${d.code}</div>`;
@@ -157,195 +169,192 @@ function blockToEmailHTML(b) {
 //  RENDER CANVAS
 // ═══════════════════════════════════════
 function renderCanvas() {
-  const container = document.getElementById('blocksContainer');
-  const empty = document.getElementById('emptyState');
+  const container = $('blocksContainer'), empty = $('emptyState');
   if (!blocks.length) { container.innerHTML = ''; empty.style.display = 'flex'; return; }
   empty.style.display = 'none';
 
   container.innerHTML = blocks.map((b, i) => `
-    <div class="canvas-block ${b.id===selectedBlockId?'selected':''}"
-         data-id="${b.id}" data-index="${i}" draggable="true"
-         onclick="selectBlock('${b.id}')"
-         ondragstart="onCanvasDragStart(event,${i})"
-         ondragover="onCanvasDragOver(event)"
-         ondrop="onCanvasDrop(event,${i})"
-         ondragend="onCanvasDragEnd(event)">
+    <div class="canvas-block ${b.id === selectedBlockId ? 'selected' : ''}" data-id="${b.id}" data-index="${i}" draggable="true">
       <div class="block-toolbar">
-        <button title="Move Up" onclick="event.stopPropagation();moveBlock('${b.id}',-1)">▲</button>
-        <button title="Move Down" onclick="event.stopPropagation();moveBlock('${b.id}',1)">▼</button>
-        <button title="Duplicate" onclick="event.stopPropagation();duplicateBlock('${b.id}')">⧉</button>
-        <button class="del" title="Delete" onclick="event.stopPropagation();removeBlock('${b.id}')">✕</button>
+        <button title="Move Up" data-act="up" data-bid="${b.id}">▲</button>
+        <button title="Move Down" data-act="down" data-bid="${b.id}">▼</button>
+        <button title="Duplicate" data-act="dup" data-bid="${b.id}">⧉</button>
+        <button class="del" title="Delete" data-act="del" data-bid="${b.id}">✕</button>
       </div>
-      ${blockToEmailHTML(b)}
-    </div>
-  `).join('');
+      ${blockHTML(b)}
+    </div>`).join('');
 
-  // Image upload zones
+  // Toolbar buttons
+  container.querySelectorAll('.block-toolbar button').forEach(btn => {
+    btn.onclick = e => {
+      e.stopPropagation();
+      const id = btn.dataset.bid, a = btn.dataset.act;
+      if (a === 'up') moveBlock(id, -1);
+      else if (a === 'down') moveBlock(id, 1);
+      else if (a === 'dup') duplicateBlock(id);
+      else if (a === 'del') removeBlock(id);
+    };
+  });
+
+  // Select + drag on canvas blocks
+  container.querySelectorAll('.canvas-block').forEach(el => {
+    el.onclick = () => selectBlock(el.dataset.id);
+    el.ondragstart = e => {
+      if (e.dataTransfer.types.includes('block-type')) return;
+      dragSrcIndex = +el.dataset.index;
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', dragSrcIndex);
+      el.style.opacity = '.4';
+    };
+    el.ondragover = e => { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; };
+    el.ondrop = e => {
+      e.preventDefault(); e.stopPropagation();
+      const ti = +el.dataset.index;
+      if (dragSrcIndex === null || dragSrcIndex === ti) return;
+      saveUndo();
+      const [m] = blocks.splice(dragSrcIndex, 1);
+      blocks.splice(ti, 0, m);
+      dragSrcIndex = null;
+      renderCanvas(); autoSave();
+    };
+    el.ondragend = e => { el.style.opacity = '1'; dragSrcIndex = null; };
+  });
+
+  // Image upload click zones
   container.querySelectorAll('.img-upload-zone').forEach(zone => {
     zone.onclick = e => {
       e.stopPropagation();
-      const blockEl = zone.closest('.canvas-block');
-      const id = blockEl.dataset.id;
-      selectedBlockId = id;
-      renderProps();
+      const id = zone.closest('.canvas-block').dataset.id;
+      selectedBlockId = id; renderProps();
       const inp = document.createElement('input');
       inp.type = 'file'; inp.accept = 'image/*';
-      inp.onchange = () => { if (inp.files[0]) uploadImageForBlock(id, inp.files[0]); };
+      inp.onchange = () => { if (inp.files[0]) readImage(id, inp.files[0]); };
       inp.click();
     };
   });
 }
 
 // ═══════════════════════════════════════
-//  DRAG & DROP — Palette → Canvas
+//  IMAGE → BASE64 (no server!)
 // ═══════════════════════════════════════
-document.querySelectorAll('.block-item').forEach(item => {
-  item.addEventListener('dragstart', e => {
-    e.dataTransfer.setData('block-type', item.dataset.type);
-    e.dataTransfer.effectAllowed = 'copy';
-  });
-  item.addEventListener('dblclick', () => {
-    addBlock(item.dataset.type);
-    showToast(`${item.dataset.type} block added`);
-  });
-});
-
-const emailCanvas = document.getElementById('emailCanvas');
-emailCanvas.addEventListener('dragover', e => {
-  e.preventDefault();
-  e.dataTransfer.dropEffect = e.dataTransfer.types.includes('block-type') ? 'copy' : 'move';
-});
-emailCanvas.addEventListener('drop', e => {
-  e.preventDefault();
-  const type = e.dataTransfer.getData('block-type');
-  if (type) { addBlock(type); showToast(`${type} block added`); }
-});
-
-// ═══════════════════════════════════════
-//  DRAG & DROP — Reorder
-// ═══════════════════════════════════════
-function onCanvasDragStart(e, index) {
-  if (e.dataTransfer.types.includes('block-type')) return;
-  dragSrcIndex = index;
-  e.dataTransfer.effectAllowed = 'move';
-  e.dataTransfer.setData('text/plain', index);
-  e.target.style.opacity = '0.4';
+function readImage(blockId, file) {
+  const r = new FileReader();
+  r.onload = () => {
+    const b = blocks.find(b => b.id === blockId);
+    if (b) { saveUndo(); b.data.src = r.result; selectedBlockId = blockId; renderCanvas(); renderProps(); showToast('Image added'); autoSave(); }
+  };
+  r.readAsDataURL(file);
 }
-function onCanvasDragOver(e) { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; }
-function onCanvasDrop(e, targetIndex) {
-  e.preventDefault(); e.stopPropagation();
-  if (dragSrcIndex === null || dragSrcIndex === targetIndex) return;
-  saveUndo();
-  const [moved] = blocks.splice(dragSrcIndex, 1);
-  blocks.splice(targetIndex, 0, moved);
-  dragSrcIndex = null;
-  renderCanvas();
-  triggerAutoSave();
-}
-function onCanvasDragEnd(e) { e.target.style.opacity = '1'; dragSrcIndex = null; }
+
+window.promptImageUpload = id => {
+  const inp = document.createElement('input');
+  inp.type = 'file'; inp.accept = 'image/*';
+  inp.onchange = () => { if (inp.files[0]) readImage(id, inp.files[0]); };
+  inp.click();
+};
 
 // ═══════════════════════════════════════
 //  PROPERTIES PANEL
 // ═══════════════════════════════════════
 function renderProps() {
-  const emptyEl = document.getElementById('propsEmpty');
-  const contentEl = document.getElementById('propsContent');
-  if (!selectedBlockId) { emptyEl.style.display = 'block'; contentEl.style.display = 'none'; return; }
+  const pe = $('propsEmpty'), pc = $('propsContent');
+  if (!selectedBlockId) { pe.style.display = 'block'; pc.style.display = 'none'; return; }
   const b = blocks.find(b => b.id === selectedBlockId);
   if (!b) return;
-  emptyEl.style.display = 'none';
-  contentEl.style.display = 'block';
+  pe.style.display = 'none'; pc.style.display = 'block';
 
-  let html = `<h4 style="margin-bottom:14px;font-size:14px;color:var(--accent);text-transform:capitalize;">${b.type} Properties</h4>`;
+  let h = `<h4 style="margin-bottom:14px;font-size:13px;color:var(--acc);text-transform:capitalize;">${b.type} Properties</h4>`;
   const d = b.data;
 
   switch (b.type) {
     case 'heading':
-      html += formSelect('Tag','tag',d.tag,{h1:'H1',h2:'H2',h3:'H3',h4:'H4'});
-      html += formText('Text','text',d.text);
-      html += formColor('Color','color',d.color);
-      html += formSelect('Align','align',d.align,{left:'Left',center:'Center',right:'Right'});
-      html += formNumber('Font Size','fontSize',d.fontSize,10,72);
-      html += formText('Padding','padding',d.padding);
+      h += fSel('Tag', 'tag', d.tag, { h1: 'H1', h2: 'H2', h3: 'H3', h4: 'H4' });
+      h += fTxt('Text', 'text', d.text);
+      h += fFont('Font', 'fontFamily', d.fontFamily);
+      h += fClr('Color', 'color', d.color);
+      h += fSel('Align', 'align', d.align, { left: 'Left', center: 'Center', right: 'Right' });
+      h += fNum('Font Size', 'fontSize', d.fontSize, 10, 72);
+      h += fTxt('Padding', 'padding', d.padding);
       break;
     case 'text':
-      html += formTextarea('Content','text',d.text);
-      html += formColor('Color','color',d.color);
-      html += formSelect('Align','align',d.align,{left:'Left',center:'Center',right:'Right'});
-      html += formNumber('Font Size','fontSize',d.fontSize,10,36);
-      html += formNumber('Line Height','lineHeight',d.lineHeight,1,3,0.1);
-      html += formText('Padding','padding',d.padding);
+      h += fArea('Content', 'text', d.text);
+      h += fFont('Font', 'fontFamily', d.fontFamily);
+      h += fClr('Color', 'color', d.color);
+      h += fSel('Align', 'align', d.align, { left: 'Left', center: 'Center', right: 'Right' });
+      h += fNum('Font Size', 'fontSize', d.fontSize, 10, 36);
+      h += fNum('Line Height', 'lineHeight', d.lineHeight, 1, 3, 0.1);
+      h += fTxt('Padding', 'padding', d.padding);
       break;
     case 'image':
-      html += `<div class="form-group"><label>Image</label>
-        <button class="btn btn-sm" style="width:100%;margin-bottom:8px;" onclick="promptImageUpload('${b.id}')">📁 Upload Image</button>
-        <input type="text" placeholder="Or paste image URL..." value="${escAttr(d.src)}" onchange="updateProp('src',this.value)">
+      h += `<div class="form-group"><label>Image</label>
+        <button class="btn btn-sm" style="width:100%;margin-bottom:6px;" onclick="promptImageUpload('${b.id}')">📁 Upload Image File</button>
+        <input type="text" placeholder="Or paste image URL..." value="${escA(d.src.startsWith('data:') ? '(uploaded file)' : d.src)}" onchange="updateProp('src',this.value)">
       </div>`;
-      html += formText('Alt Text','alt',d.alt);
-      html += formText('Max Width','width',d.width);
-      html += formText('Link URL','linkUrl',d.linkUrl);
-      html += formSelect('Align','align',d.align,{left:'Left',center:'Center',right:'Right'});
-      html += formText('Padding','padding',d.padding);
-      if (d.src) html += `<div style="margin-top:8px;"><img src="${escAttr(d.src)}" style="max-width:100%;border-radius:6px;border:1px solid var(--border);"></div>`;
+      h += fTxt('Alt Text', 'alt', d.alt);
+      h += fTxt('Max Width', 'width', d.width);
+      h += fTxt('Link URL', 'linkUrl', d.linkUrl);
+      h += fSel('Align', 'align', d.align, { left: 'Left', center: 'Center', right: 'Right' });
+      h += fTxt('Padding', 'padding', d.padding);
+      if (d.src) h += `<div style="margin-top:6px;"><img src="${escA(d.src)}" style="max-width:100%;border-radius:6px;border:1px solid var(--bdr);"></div>`;
       break;
     case 'button':
-      html += formText('Text','text',d.text);
-      html += formText('URL','url',d.url);
-      html += formColor('Background','bgColor',d.bgColor);
-      html += formColor('Text Color','textColor',d.textColor);
-      html += formNumber('Border Radius','borderRadius',d.borderRadius,0,50);
-      html += formNumber('Font Size','fontSize',d.fontSize,10,36);
-      html += formSelect('Align','align',d.align,{left:'Left',center:'Center',right:'Right'});
-      html += formText('Padding','padding',d.padding);
+      h += fTxt('Text', 'text', d.text);
+      h += fTxt('URL', 'url', d.url);
+      h += fFont('Font', 'fontFamily', d.fontFamily);
+      h += fClr('Background', 'bgColor', d.bgColor);
+      h += fClr('Text Color', 'textColor', d.textColor);
+      h += fNum('Border Radius', 'borderRadius', d.borderRadius, 0, 50);
+      h += fNum('Font Size', 'fontSize', d.fontSize, 10, 36);
+      h += fSel('Align', 'align', d.align, { left: 'Left', center: 'Center', right: 'Right' });
+      h += fTxt('Padding', 'padding', d.padding);
       break;
     case 'divider':
-      html += formColor('Color','color',d.color);
-      html += formNumber('Thickness','thickness',d.thickness,1,10);
-      html += formSelect('Style','style',d.style,{solid:'Solid',dashed:'Dashed',dotted:'Dotted'});
-      html += formText('Padding','padding',d.padding);
+      h += fClr('Color', 'color', d.color);
+      h += fNum('Thickness', 'thickness', d.thickness, 1, 10);
+      h += fSel('Style', 'style', d.style, { solid: 'Solid', dashed: 'Dashed', dotted: 'Dotted' });
+      h += fTxt('Padding', 'padding', d.padding);
       break;
     case 'spacer':
-      html += formNumber('Height (px)','height',d.height,5,200);
+      h += fNum('Height (px)', 'height', d.height, 5, 200);
       break;
     case 'columns':
-      html += formTextarea('Left Column','leftText',d.leftText);
-      html += formTextarea('Right Column','rightText',d.rightText);
-      html += formColor('Text Color','color',d.color);
-      html += formNumber('Gap (px)','gap',d.gap,0,60);
-      html += formText('Padding','padding',d.padding);
+      h += fArea('Left Column', 'leftText', d.leftText);
+      h += fArea('Right Column', 'rightText', d.rightText);
+      h += fFont('Font', 'fontFamily', d.fontFamily);
+      h += fClr('Text Color', 'color', d.color);
+      h += fNum('Gap (px)', 'gap', d.gap, 0, 60);
+      h += fTxt('Padding', 'padding', d.padding);
       break;
     case 'social':
-      html += formText('Platforms (comma-sep)','platforms',d.platforms);
-      html += `<div style="font-size:11px;color:var(--text-muted);margin-top:-8px;margin-bottom:12px;">Options: facebook, twitter, linkedin, instagram, youtube</div>`;
-      html += formSelect('Align','align',d.align,{left:'Left',center:'Center',right:'Right'});
-      html += formText('Padding','padding',d.padding);
+      h += fTxt('Platforms (comma-sep)', 'platforms', d.platforms);
+      h += `<div style="font-size:10px;color:var(--t3);margin-top:-6px;margin-bottom:10px;">facebook, twitter, linkedin, instagram, youtube</div>`;
+      h += fSel('Align', 'align', d.align, { left: 'Left', center: 'Center', right: 'Right' });
+      h += fTxt('Padding', 'padding', d.padding);
       break;
     case 'html':
-      html += formTextarea('HTML Code','code',d.code);
-      html += formText('Padding','padding',d.padding);
+      h += fArea('HTML Code', 'code', d.code);
+      h += fTxt('Padding', 'padding', d.padding);
       break;
   }
-  contentEl.innerHTML = html;
+  pc.innerHTML = h;
 }
 
-function formText(label,prop,val) {
-  return `<div class="form-group"><label>${label}</label><input type="text" value="${escAttr(val)}" onchange="updateProp('${prop}',this.value)"></div>`;
-}
-function formTextarea(label,prop,val) {
-  return `<div class="form-group"><label>${label}</label><textarea onchange="updateProp('${prop}',this.value)">${escHtml(val)}</textarea></div>`;
-}
-function formNumber(label,prop,val,min,max,step) {
-  return `<div class="form-group"><label>${label}</label><input type="number" value="${val}" min="${min}" max="${max}" step="${step||1}" onchange="updateProp('${prop}',parseFloat(this.value))"></div>`;
-}
-function formColor(label,prop,val) {
-  return `<div class="form-group"><label>${label}</label><div class="color-row"><input type="color" value="${val}" onchange="updateProp('${prop}',this.value);this.nextElementSibling.value=this.value;"><input type="text" value="${val}" onchange="updateProp('${prop}',this.value);this.previousElementSibling.value=this.value;"></div></div>`;
-}
-function formSelect(label,prop,val,options) {
-  const opts = Object.entries(options).map(([k,v])=>`<option value="${k}" ${k===String(val)?'selected':''}>${v}</option>`).join('');
-  return `<div class="form-group"><label>${label}</label><select onchange="updateProp('${prop}',this.value)">${opts}</select></div>`;
+// Form helpers
+function fTxt(l, p, v) { return `<div class="form-group"><label>${l}</label><input type="text" value="${escA(v)}" onchange="updateProp('${p}',this.value)"></div>`; }
+function fArea(l, p, v) { return `<div class="form-group"><label>${l}</label><textarea onchange="updateProp('${p}',this.value)">${escH(v)}</textarea></div>`; }
+function fNum(l, p, v, mi, ma, s) { return `<div class="form-group"><label>${l}</label><input type="number" value="${v}" min="${mi}" max="${ma}" step="${s || 1}" onchange="updateProp('${p}',parseFloat(this.value))"></div>`; }
+function fClr(l, p, v) { return `<div class="form-group"><label>${l}</label><div class="color-row"><input type="color" value="${v}" onchange="updateProp('${p}',this.value);this.nextElementSibling.value=this.value;"><input type="text" value="${v}" onchange="updateProp('${p}',this.value);this.previousElementSibling.value=this.value;"></div></div>`; }
+function fSel(l, p, v, opts) { return `<div class="form-group"><label>${l}</label><select onchange="updateProp('${p}',this.value)">${Object.entries(opts).map(([k, t]) => `<option value="${k}"${k === String(v) ? ' selected' : ''}>${t}</option>`).join('')}</select></div>`; }
+function fFont(l, p, v) {
+  const opts = Object.entries(OUTLOOK_FONTS).map(([val, label]) => {
+    const sel = val === (v || '') ? ' selected' : '';
+    const preview = val ? ` style="font-family:${val}"` : '';
+    return `<option value="${escA(val)}"${sel}${preview}>${label}</option>`;
+  }).join('');
+  return `<div class="form-group"><label>${l} <span style="font-weight:400;text-transform:none;letter-spacing:0;color:var(--t3)">(Outlook-safe)</span></label><select onchange="updateProp('${p}',this.value)">${opts}</select></div>`;
 }
 
-function updateProp(prop, val) {
+window.updateProp = (prop, val) => {
   const b = blocks.find(b => b.id === selectedBlockId);
   if (!b) return;
   saveUndo();
@@ -353,88 +362,48 @@ function updateProp(prop, val) {
   renderCanvas();
   const el = document.querySelector(`.canvas-block[data-id="${selectedBlockId}"]`);
   if (el) el.classList.add('selected');
-  triggerAutoSave();
+  autoSave();
+};
+
+// ═══════════════════════════════════════
+//  ATTACHMENTS (in-memory, no server)
+// ═══════════════════════════════════════
+function initAttachments() {
+  const zone = $('attachZone');
+  const inp = $('attachInput');
+
+  zone.onclick = () => inp.click();
+  zone.ondragover = e => { e.preventDefault(); zone.classList.add('dragover'); };
+  zone.ondragleave = () => zone.classList.remove('dragover');
+  zone.ondrop = e => { e.preventDefault(); zone.classList.remove('dragover'); addAttachments(e.dataTransfer.files); };
+  inp.onchange = () => { addAttachments(inp.files); inp.value = ''; };
 }
 
-// ═══════════════════════════════════════
-//  IMAGE UPLOAD (server-side)
-// ═══════════════════════════════════════
-function promptImageUpload(blockId) {
-  const inp = document.createElement('input');
-  inp.type = 'file'; inp.accept = 'image/*';
-  inp.onchange = () => { if (inp.files[0]) uploadImageForBlock(blockId, inp.files[0]); };
-  inp.click();
-}
-
-async function uploadImageForBlock(blockId, file) {
-  const formData = new FormData();
-  formData.append('image', file);
-  try {
-    const res = await fetch('/api/upload/image', { method: 'POST', body: formData });
-    const data = await res.json();
-    if (data.success) {
-      const b = blocks.find(b => b.id === blockId);
-      if (b) {
-        saveUndo();
-        b.data.src = data.url;
-        selectedBlockId = blockId;
-        renderCanvas();
-        renderProps();
-        showToast('Image uploaded');
-        triggerAutoSave();
-      }
-    }
-  } catch (err) {
-    showToast('Upload failed');
-    console.error(err);
-  }
-}
-
-// ═══════════════════════════════════════
-//  ATTACHMENTS (server-side)
-// ═══════════════════════════════════════
-const attachZone = document.getElementById('attachZone');
-attachZone.addEventListener('dragover', e => { e.preventDefault(); attachZone.classList.add('dragover'); });
-attachZone.addEventListener('dragleave', () => attachZone.classList.remove('dragover'));
-attachZone.addEventListener('drop', e => {
-  e.preventDefault();
-  attachZone.classList.remove('dragover');
-  handleAttachmentUpload(e.dataTransfer.files);
-});
-
-async function handleAttachmentUpload(files) {
-  const formData = new FormData();
-  for (const f of files) formData.append('files', f);
-  try {
-    const res = await fetch('/api/upload/attachments', { method: 'POST', body: formData });
-    const data = await res.json();
-    if (data.success) {
-      attachments.push(...data.files);
+function addAttachments(files) {
+  for (const f of files) {
+    const r = new FileReader();
+    r.onload = () => {
+      attachments.push({ name: f.name, size: f.size, type: f.type, dataUrl: r.result });
       renderAttachments();
-      showToast(`${data.files.length} file(s) uploaded`);
-    }
-  } catch (err) {
-    showToast('Upload failed');
-    console.error(err);
+    };
+    r.readAsDataURL(f);
   }
+  showToast(`${files.length} file(s) attached`);
 }
 
-async function removeAttachment(i) {
-  const a = attachments[i];
-  try { await fetch(`/api/upload/${a.filename}`, { method: 'DELETE' }); } catch {}
-  attachments.splice(i, 1);
-  renderAttachments();
-}
+window.removeAttachment = i => { attachments.splice(i, 1); renderAttachments(); };
 
 function renderAttachments() {
-  const list = document.getElementById('attachmentList');
-  if (!attachments.length) { list.innerHTML = ''; return; }
+  const list = $('attachmentList');
+  const note = $('attachNote');
+  if (!attachments.length) { list.innerHTML = ''; note.style.display = 'none'; return; }
+  note.style.display = 'block';
   list.innerHTML = attachments.map((a, i) => {
-    const icon = a.mimetype.startsWith('image') ? '🖼' : a.mimetype.includes('pdf') ? '📄' : '📎';
-    const size = a.size < 1024 ? a.size + ' B' : a.size < 1048576 ? (a.size/1024).toFixed(1) + ' KB' : (a.size/1048576).toFixed(1) + ' MB';
+    const icon = a.type.startsWith('image') ? '🖼' : a.type.includes('pdf') ? '📄' : '📎';
+    const sz = a.size < 1024 ? a.size + ' B' : a.size < 1048576 ? (a.size / 1024).toFixed(1) + ' KB' : (a.size / 1048576).toFixed(1) + ' MB';
     return `<div class="attachment-item">
       <div class="file-icon">${icon}</div>
-      <div class="file-info"><div class="file-name">${escHtml(a.originalName)}</div><div class="file-size">${size}</div></div>
+      <div class="file-info"><div class="file-name">${escH(a.name)}</div><div class="file-size">${sz}</div></div>
       <button class="remove-file" onclick="removeAttachment(${i})">✕</button>
     </div>`;
   }).join('');
@@ -443,28 +412,28 @@ function renderAttachments() {
 // ═══════════════════════════════════════
 //  EMAIL SETTINGS
 // ═══════════════════════════════════════
-function updateEmailSetting() {
-  const canvas = document.getElementById('emailCanvas');
-  canvas.style.width = document.getElementById('emailWidth').value + 'px';
-  canvas.style.background = document.getElementById('emailBg').value || '#ffffff';
-  canvas.style.fontFamily = document.getElementById('emailFont').value;
-  triggerAutoSave();
-}
+window.updateEmailSetting = () => {
+  const canvas = $('emailCanvas');
+  canvas.style.width = $('emailWidth').value + 'px';
+  canvas.style.background = $('emailBg').value || '#fff';
+  canvas.style.fontFamily = $('emailFont').value;
+  autoSave();
+};
 
 function getSettings() {
   return {
-    bgColor: document.getElementById('emailBg').value,
-    width: parseInt(document.getElementById('emailWidth').value),
-    fontFamily: document.getElementById('emailFont').value
+    bgColor: $('emailBg').value,
+    width: parseInt($('emailWidth').value),
+    fontFamily: $('emailFont').value
   };
 }
 
 // ═══════════════════════════════════════
-//  HTML GENERATION (client-side mirror)
+//  GENERATE FULL EMAIL HTML
 // ═══════════════════════════════════════
 function generateFullHTML() {
   const s = getSettings();
-  const inner = blocks.map(b => blockToEmailHTML(b)).join('\n            ');
+  const inner = blocks.map(b => blockHTML(b)).join('\n            ');
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -493,34 +462,34 @@ function generateFullHTML() {
 // ═══════════════════════════════════════
 //  TABS / PREVIEW / EXPORT
 // ═══════════════════════════════════════
-function switchTab(name, btn) {
-  document.querySelectorAll('.panel-tab').forEach(t => t.classList.remove('active'));
-  document.querySelectorAll('.panel-content').forEach(c => c.classList.remove('active'));
-  btn.classList.add('active');
-  document.getElementById('tab-' + name).classList.add('active');
-  if (name === 'preview') refreshPreview();
-  if (name === 'code') refreshCode();
+function initTabs() {
+  document.querySelectorAll('.panel-tab').forEach(tab => {
+    tab.onclick = () => {
+      document.querySelectorAll('.panel-tab').forEach(t => t.classList.remove('active'));
+      document.querySelectorAll('.panel-content').forEach(c => c.classList.remove('active'));
+      tab.classList.add('active');
+      $('tab-' + tab.dataset.tab).classList.add('active');
+      if (tab.dataset.tab === 'preview') refreshPreview();
+      if (tab.dataset.tab === 'code') refreshCode();
+    };
+  });
+  document.querySelectorAll('.preview-device').forEach(btn => {
+    btn.onclick = () => {
+      document.querySelectorAll('.preview-device').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      $('previewFrame').style.width = btn.dataset.w + 'px';
+    };
+  });
 }
 
-function refreshPreview() {
-  document.getElementById('previewFrame').srcdoc = generateFullHTML();
-}
+window.refreshPreview = () => { $('previewFrame').srcdoc = generateFullHTML(); };
+function refreshCode() { $('codeOutput').textContent = generateFullHTML(); }
 
-function refreshCode() {
-  document.getElementById('codeOutput').textContent = generateFullHTML();
-}
-
-function setPreviewWidth(w, btn) {
-  document.querySelectorAll('.preview-device').forEach(b => b.classList.remove('active'));
-  btn.classList.add('active');
-  document.getElementById('previewFrame').style.width = w + 'px';
-}
-
-function exportHTML() {
+window.exportHTML = () => {
   navigator.clipboard.writeText(generateFullHTML()).then(() => showToast('HTML copied to clipboard!'));
-}
+};
 
-function downloadHTML() {
+window.downloadHTML = () => {
   const blob = new Blob([generateFullHTML()], { type: 'text/html' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
@@ -528,27 +497,112 @@ function downloadHTML() {
   a.click();
   URL.revokeObjectURL(a.href);
   showToast('Downloaded email.html');
-}
+};
 
 // ═══════════════════════════════════════
-//  AUTO-SAVE TO SERVER
+//  PERSISTENCE (localStorage)
 // ═══════════════════════════════════════
-function triggerAutoSave() {
-  clearTimeout(autoSaveTimer);
-  autoSaveTimer = setTimeout(saveToServer, 1500);
+let saveTimer = null;
+function autoSave() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    try {
+      // Don't save base64 images to localStorage (too large)
+      const lite = blocks.map(b => {
+        if (b.type === 'image' && b.data.src && b.data.src.startsWith('data:')) {
+          return { ...b, data: { ...b.data, src: '' } }; // strip base64 for storage
+        }
+        return b;
+      });
+      localStorage.setItem(SAVE_KEY, JSON.stringify({ blocks: lite, settings: getSettings() }));
+    } catch (e) { /* quota exceeded, ignore */ }
+  }, 800);
 }
 
-async function saveToServer() {
+window.saveProject = () => {
+  const data = JSON.stringify({ blocks, settings: getSettings() }, null, 2);
+  const blob = new Blob([data], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'mailforge-project.json';
+  a.click();
+  URL.revokeObjectURL(a.href);
+  showToast('Project saved as JSON');
+};
+
+window.loadProject = () => {
+  const inp = document.createElement('input');
+  inp.type = 'file'; inp.accept = '.json';
+  inp.onchange = () => {
+    if (!inp.files[0]) return;
+    const r = new FileReader();
+    r.onload = () => {
+      try {
+        const data = JSON.parse(r.result);
+        if (data.blocks) { saveUndo(); blocks = data.blocks; }
+        if (data.settings) {
+          $('emailBg').value = data.settings.bgColor || '#f4f4f7';
+          $('emailBgText').value = data.settings.bgColor || '#f4f4f7';
+          $('emailWidth').value = data.settings.width || 600;
+          $('emailFont').value = data.settings.fontFamily || 'Arial, Helvetica, sans-serif';
+          updateEmailSetting();
+        }
+        selectedBlockId = null;
+        renderCanvas(); renderProps();
+        showToast('Project loaded');
+      } catch { showToast('Invalid project file'); }
+    };
+    r.readAsText(inp.files[0]);
+  };
+  inp.click();
+};
+
+function loadFromStorage() {
   try {
-    await fetch(`/api/projects/${PROJECT_ID}/save`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ blocks, settings: getSettings() })
-    });
-  } catch (err) {
-    console.error('Auto-save failed:', err);
-  }
+    const raw = localStorage.getItem(SAVE_KEY);
+    if (!raw) return;
+    const data = JSON.parse(raw);
+    if (data.blocks) blocks = data.blocks;
+    if (data.settings) {
+      $('emailBg').value = data.settings.bgColor || '#f4f4f7';
+      $('emailBgText').value = data.settings.bgColor || '#f4f4f7';
+      $('emailWidth').value = data.settings.width || 600;
+      if (data.settings.fontFamily) $('emailFont').value = data.settings.fontFamily;
+      updateEmailSetting();
+    }
+  } catch { /* ignore */ }
 }
 
-// ─── INIT ───
+// ═══════════════════════════════════════
+//  SIDEBAR DRAG → CANVAS
+// ═══════════════════════════════════════
+function initPaletteDrag() {
+  document.querySelectorAll('.block-item').forEach(item => {
+    item.ondragstart = e => {
+      e.dataTransfer.setData('block-type', item.dataset.type);
+      e.dataTransfer.effectAllowed = 'copy';
+    };
+    item.ondblclick = () => { addBlock(item.dataset.type); showToast(`${item.dataset.type} block added`); };
+  });
+
+  const canvas = $('emailCanvas');
+  canvas.ondragover = e => {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = e.dataTransfer.types.includes('block-type') ? 'copy' : 'move';
+  };
+  canvas.ondrop = e => {
+    e.preventDefault();
+    const type = e.dataTransfer.getData('block-type');
+    if (type) { addBlock(type); showToast(`${type} block added`); }
+  };
+}
+
+// ═══════════════════════════════════════
+//  INIT
+// ═══════════════════════════════════════
+loadFromStorage();
 renderCanvas();
+renderProps();
+initPaletteDrag();
+initTabs();
+initAttachments();

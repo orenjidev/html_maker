@@ -1,5 +1,3 @@
 node_modules/
-uploads/
-exports/
-.env
+.vercel/
 .DS_Store
