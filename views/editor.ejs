@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MailForge — HTML Email Creator</title>
+<link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+
+<div class="app">
+  <!-- HEADER -->
+  <header class="header">
+    <div class="logo">
+      <div class="logo-icon">✉</div>
+      MailForge
+    </div>
+    <div class="header-actions">
+      <button class="btn btn-danger btn-sm" onclick="clearCanvas()">🗑 Clear</button>
+      <button class="btn btn-sm" onclick="undoAction()">↩ Undo</button>
+      <button class="btn btn-sm" onclick="exportHTML()">📋 Copy HTML</button>
+      <button class="btn btn-primary btn-sm" onclick="downloadHTML()">⬇ Download</button>
+    </div>
+  </header>
+
+  <!-- SIDEBAR -->
+  <aside class="sidebar">
+    <div class="sidebar-section">
+      <h3>Content Blocks</h3>
+      <div class="block-item" draggable="true" data-type="heading">
+        <div class="icon heading">H</div> Heading
+      </div>
+      <div class="block-item" draggable="true" data-type="text">
+        <div class="icon text">¶</div> Text Block
+      </div>
+      <div class="block-item" draggable="true" data-type="image">
+        <div class="icon image">🖼</div> Image
+      </div>
+      <div class="block-item" draggable="true" data-type="button">
+        <div class="icon button">☐</div> Button
+      </div>
+    </div>
+    <div class="sidebar-section">
+      <h3>Layout</h3>
+      <div class="block-item" draggable="true" data-type="divider">
+        <div class="icon divider">—</div> Divider
+      </div>
+      <div class="block-item" draggable="true" data-type="spacer">
+        <div class="icon spacer">↕</div> Spacer
+      </div>
+      <div class="block-item" draggable="true" data-type="columns">
+        <div class="icon columns">⊞</div> Two Columns
+      </div>
+    </div>
+    <div class="sidebar-section">
+      <h3>Advanced</h3>
+      <div class="block-item" draggable="true" data-type="social">
+        <div class="icon social">♥</div> Social Links
+      </div>
+      <div class="block-item" draggable="true" data-type="html">
+        <div class="icon heading">&lt;/&gt;</div> Raw HTML
+      </div>
+    </div>
+
+    <div class="sidebar-section" style="margin-top:24px;">
+      <h3>Email Settings</h3>
+      <div class="form-group">
+        <label>Background Color</label>
+        <div class="color-row">
+          <input type="color" id="emailBg" value="#f4f4f7" onchange="syncColor('emailBg','emailBgText');updateEmailSetting()">
+          <input type="text" id="emailBgText" value="#f4f4f7" onchange="syncColor('emailBgText','emailBg');updateEmailSetting()">
+        </div>
+      </div>
+      <div class="form-group">
+        <label>Content Width (px)</label>
+        <input type="number" id="emailWidth" value="600" min="320" max="800" onchange="updateEmailSetting()">
+      </div>
+      <div class="form-group">
+        <label>Font Family</label>
+        <select id="emailFont" onchange="updateEmailSetting()">
+          <option value="Arial, Helvetica, sans-serif">Arial</option>
+          <option value="'Helvetica Neue', Helvetica, sans-serif">Helvetica Neue</option>
+          <option value="Georgia, serif">Georgia</option>
+          <option value="'Times New Roman', serif">Times New Roman</option>
+          <option value="Verdana, sans-serif">Verdana</option>
+          <option value="Tahoma, sans-serif">Tahoma</option>
+        </select>
+      </div>
+    </div>
+  </aside>
+
+  <!-- CANVAS -->
+  <main class="canvas-area" id="canvasArea">
+    <div class="email-canvas" id="emailCanvas">
+      <div id="blocksContainer"></div>
+      <div class="canvas-empty" id="emptyState">
+        <div class="big-icon">✉</div>
+        <div>Drag &amp; drop blocks here to start building</div>
+        <div style="font-size:12px;opacity:0.6;">or double-click a block from the sidebar</div>
+      </div>
+    </div>
+  </main>
+
+  <!-- RIGHT PANEL -->
+  <div class="panel">
+    <div class="panel-tabs">
+      <button class="panel-tab active" onclick="switchTab('properties',this)">Properties</button>
+      <button class="panel-tab" onclick="switchTab('preview',this)">Preview</button>
+      <button class="panel-tab" onclick="switchTab('code',this)">Code</button>
+      <button class="panel-tab" onclick="switchTab('attachments',this)">Attach</button>
+    </div>
+    <div class="panel-body">
+      <!-- Properties -->
+      <div class="panel-content active" id="tab-properties">
+        <div id="propsEmpty" class="props-placeholder">
+          <div style="font-size:36px;margin-bottom:12px;opacity:0.3;">⚙</div>
+          Select a block to edit its properties
+        </div>
+        <div id="propsContent" style="display:none;"></div>
+      </div>
+      <!-- Preview -->
+      <div class="panel-content" id="tab-preview">
+        <div class="preview-bar">
+          <button class="preview-device active" onclick="setPreviewWidth(600,this)">🖥 Desktop</button>
+          <button class="preview-device" onclick="setPreviewWidth(375,this)">📱 Mobile</button>
+          <button class="btn btn-sm" onclick="refreshPreview()" style="margin-left:auto;">🔄 Refresh</button>
+        </div>
+        <div style="display:flex;justify-content:center;">
+          <iframe id="previewFrame" class="preview-frame" style="width:600px;transition:width 300ms ease;"></iframe>
+        </div>
+      </div>
+      <!-- Code -->
+      <div class="panel-content" id="tab-code">
+        <div style="display:flex;gap:8px;margin-bottom:12px;">
+          <button class="btn btn-sm" onclick="exportHTML()">📋 Copy</button>
+          <button class="btn btn-sm" onclick="downloadHTML()">⬇ Download .html</button>
+        </div>
+        <div class="code-view" id="codeOutput"></div>
+      </div>
+      <!-- Attachments -->
+      <div class="panel-content" id="tab-attachments">
+        <div class="attachment-zone" id="attachZone" onclick="document.getElementById('attachInput').click()">
+          📎 Drop files here or click to browse<br>
+          <span style="font-size:11px;">Images, PDFs, documents — any file type</span>
+          <input type="file" id="attachInput" multiple style="display:none;" onchange="handleAttachmentUpload(this.files)">
+        </div>
+        <div class="attachment-list" id="attachmentList"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const PROJECT_ID = '<%= project.id %>';
+</script>
+<script src="/js/app.js"></script>
+</body>
+</html>
