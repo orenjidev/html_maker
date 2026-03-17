@@ -1,6 +1,8 @@
 {
-  "buildCommand": "echo done",
+  "framework": null,
+  "buildCommand": "",
   "outputDirectory": "public",
+  "installCommand": "",
   "rewrites": [
     { "source": "/api/(.*)", "destination": "/api/$1" }
   ]
