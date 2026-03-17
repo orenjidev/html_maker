@@ -61,6 +61,18 @@ const escH = s => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/
 const escA = s => String(s).replace(/"/g,'&quot;').replace(/'/g,'&#39;');
 const $ = id => document.getElementById(id);
 
+window.__mfExportMode = window.__mfExportMode || 'outlook';
+
+function hasBase64Images() {
+  return blocks.some(b => b.type === 'image' && b.data && typeof b.data.src === 'string' && b.data.src.startsWith('data:'));
+}
+
+function updateOutlookWarnings() {
+  const el = $('base64Warn');
+  if (!el) return;
+  el.style.display = hasBase64Images() ? 'list-item' : 'none';
+}
+
 function showToast(msg) {
   const t = $('toast'); t.textContent = msg; t.classList.add('show');
   setTimeout(() => t.classList.remove('show'), 2200);
@@ -232,6 +244,8 @@ function renderCanvas() {
       inp.click();
     };
   });
+
+  updateOutlookWarnings();
 }
 
 // ═══════════════════════════════════════
@@ -362,6 +376,7 @@ window.updateProp = (prop, val) => {
   renderCanvas();
   const el = document.querySelector(`.canvas-block[data-id="${selectedBlockId}"]`);
   if (el) el.classList.add('selected');
+  updateOutlookWarnings();
   autoSave();
 };
 
@@ -431,25 +446,198 @@ function getSettings() {
 // ═══════════════════════════════════════
 //  GENERATE FULL EMAIL HTML
 // ═══════════════════════════════════════
-function generateFullHTML() {
+function px(n) { return (typeof n === 'number' && isFinite(n)) ? `${n}px` : String(n || ''); }
+function parsePad(p) {
+  const parts = String(p || '').trim().split(/\s+/).filter(Boolean);
+  const toNum = v => {
+    const m = String(v).match(/^(-?\d+(\.\d+)?)px$/i);
+    return m ? parseFloat(m[1]) : 0;
+  };
+  if (!parts.length) return { t: 0, r: 0, b: 0, l: 0, raw: '0' };
+  const a = parts.map(toNum);
+  const t = a[0] ?? 0;
+  const r = a[1] ?? a[0] ?? 0;
+  const b = a[2] ?? a[0] ?? 0;
+  const l = a[3] ?? a[1] ?? a[0] ?? 0;
+  return { t, r, b, l, raw: String(p) };
+}
+
+function outlookTdStyle(s, extra) {
+  return `font-family:${escA(s.fontFamily)};mso-line-height-rule:exactly;${extra || ''}`;
+}
+
+function outlookBlockHTML(b, s) {
+  const d = b.data || {};
+  const ffv = d.fontFamily ? d.fontFamily : s.fontFamily;
+  const pad = parsePad(d.padding || '');
+  const tdPad = d.padding ? `padding:${escA(d.padding)};` : '';
+  const commonTd = `${tdPad}${outlookTdStyle({ fontFamily: ffv }, '')}`;
+
+  const wrap = (inner, tdExtra) =>
+    `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="mso-table-lspace:0pt;mso-table-rspace:0pt;border-collapse:collapse;">
+      <tr>
+        <td style="${commonTd}${tdExtra || ''}">
+          ${inner}
+        </td>
+      </tr>
+    </table>`;
+
+  switch (b.type) {
+    case 'heading': {
+      const tag = d.tag || 'h1';
+      const fs = d.fontSize || 28;
+      const align = d.align || 'center';
+      const color = d.color || '#1a1a2e';
+      const h = `<${tag} style="margin:0;${tdPad}color:${escA(color)};text-align:${escA(align)};font-size:${fs}px;line-height:${Math.round(fs * 1.2)}px;font-weight:700;font-family:${escA(ffv)};">${escH(d.text || '')}</${tag}>`;
+      return wrap(h, '');
+    }
+    case 'text': {
+      const fs = d.fontSize || 15;
+      const lh = d.lineHeight || 1.6;
+      const align = d.align || 'left';
+      const color = d.color || '#444444';
+      const html = String(d.text || '').replace(/\n/g, '<br>');
+      const inner = `<div style="color:${escA(color)};text-align:${escA(align)};font-size:${fs}px;line-height:${Math.round(fs * lh)}px;font-family:${escA(ffv)};">${html}</div>`;
+      return wrap(inner, '');
+    }
+    case 'image': {
+      const align = d.align || 'center';
+      const alt = escA(d.alt || '');
+      const src = d.src ? escA(d.src) : '';
+      if (!src) return wrap(`<div style="color:#888888;font-size:12px;">(Image placeholder)</div>`, `text-align:${escA(align)};`);
+      const widthStr = String(d.width || '').trim();
+      const widthPx = widthStr.endsWith('px') ? parseInt(widthStr, 10) : null;
+      const imgAttrs = widthPx ? ` width="${widthPx}"` : '';
+      const imgStyle = `display:block;border:0;outline:none;text-decoration:none;-ms-interpolation-mode:bicubic;${widthPx ? `width:${widthPx}px;max-width:100%;height:auto;` : 'max-width:100%;height:auto;'}margin:0 auto;`;
+      const img = `<img src="${src}" alt="${alt}"${imgAttrs} style="${imgStyle}">`;
+      const wrapped = d.linkUrl ? `<a href="${escA(d.linkUrl)}" target="_blank" style="text-decoration:none;">${img}</a>` : img;
+      return wrap(wrapped, `text-align:${escA(align)};`);
+    }
+    case 'button': {
+      const align = d.align || 'center';
+      const url = escA(d.url || '#');
+      const text = escH(d.text || 'Button');
+      const bg = escA(d.bgColor || '#6e7eff');
+      const tc = escA(d.textColor || '#ffffff');
+      const fs = d.fontSize || 16;
+      const br = Math.max(0, Math.min(50, Number(d.borderRadius ?? 6)));
+      const padX = 32;
+      const padY = 12;
+      const approxW = Math.min(Math.max(120, Math.round((String(d.text || '').length * fs * 0.58) + padX * 2)), Math.max(120, s.width - 60));
+      const h = Math.max(36, fs + padY * 2);
+      const arc = Math.max(0, Math.min(50, Math.round((br / h) * 100)));
+
+      const vml = `<!--[if mso]>
+        <v:roundrect xmlns:v="urn:schemas-microsoft-com:vml" xmlns:w="urn:schemas-microsoft-com:office:word" href="${url}" style="height:${h}px;v-text-anchor:middle;width:${approxW}px;" arcsize="${arc}%" stroke="f" fillcolor="${bg}">
+          <w:anchorlock/>
+          <center style="color:${tc};font-family:${escA(ffv)};font-size:${fs}px;font-weight:700;">
+            ${text}
+          </center>
+        </v:roundrect>
+      <![endif]-->`;
+
+      const fallback = `<!--[if !mso]><!-- -->
+        <a href="${url}" target="_blank" style="display:inline-block;background:${bg};color:${tc};text-decoration:none;border-radius:${br}px;font-size:${fs}px;line-height:${h}px;font-weight:700;font-family:${escA(ffv)};padding:0 ${padX}px;mso-padding-alt:0;">
+          ${text}
+        </a>
+      <!--<![endif]-->`;
+
+      return wrap(`${vml}${fallback}`, `text-align:${escA(align)};`);
+    }
+    case 'divider': {
+      const color = escA(d.color || '#e0e0e0');
+      const thickness = Math.max(1, Math.round(Number(d.thickness ?? 1)));
+      const style = escA(d.style || 'solid');
+      const line = `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="mso-table-lspace:0pt;mso-table-rspace:0pt;border-collapse:collapse;"><tr><td style="border-top:${thickness}px ${style} ${color};font-size:0;line-height:0;">&nbsp;</td></tr></table>`;
+      return wrap(line, '');
+    }
+    case 'spacer': {
+      const h = Math.max(0, Math.round(Number(d.height ?? 30)));
+      const sp = `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="mso-table-lspace:0pt;mso-table-rspace:0pt;border-collapse:collapse;"><tr><td height="${h}" style="height:${h}px;line-height:${h}px;font-size:0;">&nbsp;</td></tr></table>`;
+      return sp;
+    }
+    case 'columns': {
+      const color = escA(d.color || '#444444');
+      const gap = Math.max(0, Math.round(Number(d.gap ?? 20)));
+      const left = String(d.leftText || '').replace(/\n/g, '<br>');
+      const right = String(d.rightText || '').replace(/\n/g, '<br>');
+      const leftPad = Math.floor(gap / 2);
+      const rightPad = Math.ceil(gap / 2);
+      const table = `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="mso-table-lspace:0pt;mso-table-rspace:0pt;border-collapse:collapse;">
+        <tr>
+          <td width="50%" valign="top" style="padding-right:${leftPad}px;color:${color};font-size:14px;line-height:20px;font-family:${escA(ffv)};mso-line-height-rule:exactly;">
+            ${left}
+          </td>
+          <td width="50%" valign="top" style="padding-left:${rightPad}px;color:${color};font-size:14px;line-height:20px;font-family:${escA(ffv)};mso-line-height-rule:exactly;">
+            ${right}
+          </td>
+        </tr>
+      </table>`;
+      return wrap(table, '');
+    }
+    case 'social': {
+      const align = d.align || 'center';
+      const ps = String(d.platforms || '').split(',').map(p => p.trim()).filter(Boolean);
+      const ic = { facebook: 'Facebook', twitter: 'Twitter', linkedin: 'LinkedIn', instagram: 'Instagram', youtube: 'YouTube' };
+      const links = ps.map(p => `<a href="#" style="display:inline-block;margin:0 8px;color:#6e7eff;text-decoration:underline;font-size:13px;font-family:${escA(ffv)};">${escH(ic[p] || p)}</a>`).join('');
+      return wrap(links || '', `text-align:${escA(align)};`);
+    }
+    case 'html': {
+      return wrap(d.code || '', '');
+    }
+    default:
+      return '';
+  }
+}
+
+function webBlockHTML(b, s) {
+  // Reuse the existing renderer but ensure email-level font is default fallback.
+  return blockHTML(b);
+}
+
+function generateFullHTML(mode = 'outlook') {
   const s = getSettings();
-  const inner = blocks.map(b => blockHTML(b)).join('\n            ');
+  const blockFn = mode === 'web' ? (b) => webBlockHTML(b, s) : (b) => outlookBlockHTML(b, s);
+  const inner = blocks.map(b => blockFn(b)).join('\n');
+
+  const headOutlook = mode === 'outlook'
+    ? `
+  <!--[if mso]>
+  <xml>
+    <o:OfficeDocumentSettings>
+      <o:AllowPNG/>
+      <o:PixelsPerInch>96</o:PixelsPerInch>
+    </o:OfficeDocumentSettings>
+  </xml>
+  <![endif]-->
+  <style>
+    table { border-collapse: collapse; mso-table-lspace:0pt; mso-table-rspace:0pt; }
+    td { mso-line-height-rule: exactly; }
+  </style>`
+    : '';
+
+  const contentTableStyle = mode === 'outlook'
+    ? `background:#ffffff;`
+    : `max-width:${s.width}px;background:#ffffff;border-radius:8px;overflow:hidden;`;
+
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Email</title>
+  <title>Email</title>${headOutlook}
 </head>
 <body style="margin:0;padding:0;background:${s.bgColor};font-family:${s.fontFamily};">
   <center>
-    <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="background:${s.bgColor};">
+    <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="background:${s.bgColor};mso-table-lspace:0pt;mso-table-rspace:0pt;border-collapse:collapse;">
       <tr>
         <td align="center" style="padding:20px 10px;">
-          <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="${s.width}" style="max-width:${s.width}px;background:#ffffff;border-radius:8px;overflow:hidden;">
-            <tr><td>
-            ${inner}
-            </td></tr>
+          <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="${s.width}" style="width:${s.width}px;${contentTableStyle}mso-table-lspace:0pt;mso-table-rspace:0pt;border-collapse:collapse;">
+            <tr>
+              <td style="font-family:${s.fontFamily};">
+                ${inner}
+              </td>
+            </tr>
           </table>
         </td>
       </tr>
@@ -482,21 +670,23 @@ function initTabs() {
   });
 }
 
-window.refreshPreview = () => { $('previewFrame').srcdoc = generateFullHTML(); };
-function refreshCode() { $('codeOutput').textContent = generateFullHTML(); }
+window.refreshPreview = () => { $('previewFrame').srcdoc = generateFullHTML(window.__mfExportMode || 'outlook'); };
+function refreshCode() { $('codeOutput').textContent = generateFullHTML(window.__mfExportMode || 'outlook'); }
 
-window.exportHTML = () => {
-  navigator.clipboard.writeText(generateFullHTML()).then(() => showToast('HTML copied to clipboard!'));
+window.exportHTML = (mode) => {
+  const m = mode || window.__mfExportMode || 'outlook';
+  navigator.clipboard.writeText(generateFullHTML(m)).then(() => showToast(`HTML copied (${m})`));
 };
 
-window.downloadHTML = () => {
-  const blob = new Blob([generateFullHTML()], { type: 'text/html' });
+window.downloadHTML = (mode) => {
+  const m = mode || window.__mfExportMode || 'outlook';
+  const blob = new Blob([generateFullHTML(m)], { type: 'text/html' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = 'email.html';
+  a.download = m === 'outlook' ? 'email.outlook.html' : 'email.web.html';
   a.click();
   URL.revokeObjectURL(a.href);
-  showToast('Downloaded email.html');
+  showToast(`Downloaded ${a.download}`);
 };
 
 // ═══════════════════════════════════════
@@ -600,9 +790,102 @@ function initPaletteDrag() {
 // ═══════════════════════════════════════
 //  INIT
 // ═══════════════════════════════════════
+function initExportDropdown() {
+  const root = $('exportDropdown');
+  if (!root) return;
+  const trigger = root.querySelector('.dropdown-trigger');
+  const menu = root.querySelector('.dropdown-menu');
+  if (!trigger || !menu) return;
+
+  const close = () => {
+    root.classList.remove('open');
+    trigger.setAttribute('aria-expanded', 'false');
+  };
+  const open = () => {
+    root.classList.add('open');
+    trigger.setAttribute('aria-expanded', 'true');
+  };
+
+  trigger.onclick = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    root.classList.contains('open') ? close() : open();
+  };
+
+  menu.querySelectorAll('.dropdown-item').forEach(btn => {
+    btn.onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const action = btn.dataset.action;
+      const mode = btn.dataset.mode || 'outlook';
+      window.__mfExportMode = mode;
+      syncModeTabs();
+      if (action === 'copy') exportHTML(mode);
+      else if (action === 'download') downloadHTML(mode);
+      close();
+      refreshCode();
+    };
+  });
+
+  document.addEventListener('click', close);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
+}
+
+function syncModeTabs() {
+  document.querySelectorAll('.mode-tab').forEach(btn => {
+    const on = (btn.dataset.mode || '') === (window.__mfExportMode || 'outlook');
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+}
+
+function initModeTabs() {
+  const tabs = document.querySelectorAll('.mode-tab');
+  if (!tabs.length) return;
+  tabs.forEach(btn => {
+    btn.onclick = () => {
+      window.__mfExportMode = btn.dataset.mode || 'outlook';
+      syncModeTabs();
+      refreshCode();
+      const frame = $('previewFrame');
+      if (frame && frame.srcdoc != null) refreshPreview();
+    };
+  });
+  syncModeTabs();
+}
+
+window.loadSampleState = () => {
+  saveUndo();
+  const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMB/axW5r8AAAAASUVORK5CYII=';
+  blocks = [
+    { id: uid(), type: 'heading', data: { ...defaults.heading, text: 'MailForge sample email', tag: 'h2', align: 'center' } },
+    { id: uid(), type: 'text', data: { ...defaults.text, text: 'This is a quick sample state with all block types.\nUse Outlook-safe export for best results in Outlook desktop.', align: 'left' } },
+    { id: uid(), type: 'image', data: { ...defaults.image, src: 'https://via.placeholder.com/560x180.png?text=Header+Image', alt: 'Sample image', width: '560px', align: 'center' } },
+    { id: uid(), type: 'button', data: { ...defaults.button, text: 'View details', url: 'https://example.com', align: 'center', borderRadius: 8 } },
+    { id: uid(), type: 'divider', data: { ...defaults.divider, padding: '16px 30px' } },
+    { id: uid(), type: 'columns', data: { ...defaults.columns, leftText: 'Left column\n- Bullet-ish line\n- Another line', rightText: 'Right column\nA short paragraph to balance things.', gap: 20 } },
+    { id: uid(), type: 'spacer', data: { ...defaults.spacer, height: 18 } },
+    { id: uid(), type: 'social', data: { ...defaults.social, platforms: 'facebook,twitter,linkedin' } },
+    { id: uid(), type: 'html', data: { ...defaults.html, code: `<p style="margin:0;text-align:center;color:#777;font-size:12px;">Raw HTML block (<strong>kept as-is</strong>)</p>` } },
+    { id: uid(), type: 'image', data: { ...defaults.image, src: tinyPng, alt: '1x1 base64', width: '1px', align: 'left', padding: '8px 30px' } },
+  ];
+  selectedBlockId = null;
+  renderCanvas();
+  renderProps();
+  updateOutlookWarnings();
+  showToast('Sample state loaded');
+};
+
 loadFromStorage();
 renderCanvas();
 renderProps();
 initPaletteDrag();
 initTabs();
 initAttachments();
+initExportDropdown();
+initModeTabs();
+updateOutlookWarnings();
+
+if (new URLSearchParams(location.search).has('sample')) {
+  window.loadSampleState();
+}

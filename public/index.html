@@ -17,10 +17,24 @@
       MailForge
     </div>
     <div class="header-actions">
-      <button class="btn btn-danger btn-sm" onclick="clearCanvas()">🗑 Clear</button>
-      <button class="btn btn-sm" onclick="undoAction()">↩ Undo</button>
-      <button class="btn btn-sm" onclick="exportHTML()">📋 Copy HTML</button>
-      <button class="btn btn-primary btn-sm" onclick="downloadHTML()">⬇ Download</button>
+      <div class="toolbar-group">
+        <span class="pill pill-outlook" title="Optimized for Outlook desktop (Word engine)">Outlook-safe export</span>
+      </div>
+      <div class="toolbar-group">
+        <button class="btn btn-danger btn-sm" onclick="clearCanvas()">🗑 Clear</button>
+        <button class="btn btn-sm" onclick="undoAction()">↩ Undo</button>
+        <div class="dropdown" id="exportDropdown">
+          <button class="btn btn-primary btn-sm dropdown-trigger" type="button" aria-haspopup="menu" aria-expanded="false">
+            ⬇ Export <span class="chev">▾</span>
+          </button>
+          <div class="dropdown-menu" role="menu" aria-label="Export options">
+            <button class="dropdown-item" role="menuitem" data-action="copy" data-mode="outlook">📋 Copy (Outlook-safe)</button>
+            <button class="dropdown-item" role="menuitem" data-action="download" data-mode="outlook">⬇ Download (Outlook-safe .html)</button>
+            <div class="dropdown-sep" role="separator"></div>
+            <button class="dropdown-item" role="menuitem" data-action="copy" data-mode="web">📋 Copy (Web)</button>
+          </div>
+        </div>
+      </div>
     </div>
   </header>
 
@@ -140,9 +154,25 @@
         </div>
       </div>
       <div class="panel-content" id="tab-code">
-        <div style="display:flex;gap:6px;margin-bottom:10px">
-          <button class="btn btn-sm" onclick="exportHTML()">📋 Copy</button>
-          <button class="btn btn-sm" onclick="downloadHTML()">⬇ Download .html</button>
+        <div class="code-toolbar">
+          <div class="code-toolbar-left">
+            <div class="mode-tabs" role="tablist" aria-label="Export mode">
+              <button class="mode-tab active" data-mode="outlook" role="tab" aria-selected="true">Outlook-safe</button>
+              <button class="mode-tab" data-mode="web" role="tab" aria-selected="false">Web</button>
+            </div>
+          </div>
+          <div class="code-toolbar-right">
+            <button class="btn btn-sm" onclick="exportHTML(window.__mfExportMode || 'outlook')">📋 Copy</button>
+            <button class="btn btn-sm" onclick="downloadHTML(window.__mfExportMode || 'outlook')">⬇ Download .html</button>
+          </div>
+        </div>
+        <div class="note-box" id="outlookTips">
+          <div class="note-title">Outlook tips</div>
+          <ul class="note-list">
+            <li>Prefer “Outlook-safe” mode when pasting into Outlook desktop.</li>
+            <li>Avoid CSS like <code>overflow:hidden</code> and complex layouts—tables are safest.</li>
+            <li id="base64Warn" style="display:none"><strong>Warning:</strong> This design includes base64 (<code>data:</code>) images. Some Outlook setups may block them; hosting images on HTTPS is more reliable.</li>
+          </ul>
         </div>
         <div class="code-view" id="codeOutput"></div>
       </div>
